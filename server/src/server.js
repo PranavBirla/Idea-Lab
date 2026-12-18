@@ -9,34 +9,58 @@ import {
   stopBookingReminderScheduler,
 } from './jobs/bookingReminders.job.js';
 
-async function bootstrap() {
-  await connectDB();
-  await ensureInitialCategoriesAndSettings();
+const app = createApp();
+const httpServer = http.createServer(app);
 
-  const app = createApp();
-  const httpServer = http.createServer(app);
-  initSocketServer(httpServer);
+app.locals.ready = false;
 
-  await startBookingReminderScheduler();
+initSocketServer(httpServer);
 
-  httpServer.listen(env.port, () => {
-    console.info(`Saajha API server listening on port ${env.port} (${env.nodeEnv})`);
+app.get('/health', (req, res) => {
+  res.status(app.locals.ready ? 200 : 503).json({
+    success: app.locals.ready,
+    status: app.locals.ready ? 'ready' : 'initializing',
   });
-
-  const shutdown = async () => {
-    await stopBookingReminderScheduler();
-    httpServer.close(async () => {
-      await disconnectDB();
-      process.exit(0);
-    });
-  };
-
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
-}
-
-bootstrap().catch((err) => {
-  console.error('Failed to start server:', err.message);
-  process.exit(1);
 });
 
+async function initialize() {
+  try {
+    console.info('[STARTUP] Connecting to MongoDB...');
+
+    await connectDB();
+    console.info('[STARTUP] MongoDB connected.');
+
+    await ensureInitialCategoriesAndSettings();
+    console.info('[STARTUP] Database initialized.');
+
+    await startBookingReminderScheduler();
+    console.info('[STARTUP] Scheduler initialized.');
+
+    app.locals.ready = true;
+    console.info('[STARTUP] Application ready.');
+  } catch (error) {
+    console.error('[STARTUP ERROR]', error);
+    process.exit(1);
+  }
+}
+
+httpServer.listen(env.port, '0.0.0.0', () => {
+  console.info(`[SERVER] Listening on port ${env.port}`);
+  initialize();
+});
+
+async function shutdown() {
+  console.info('[SHUTDOWN] Closing server...');
+
+  app.locals.ready = false;
+
+  await stopBookingReminderScheduler();
+
+  httpServer.close(async () => {
+    await disconnectDB();
+    process.exit(0);
+  });
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
